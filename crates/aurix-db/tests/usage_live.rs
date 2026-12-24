@@ -765,6 +765,11 @@ async fn concurrent_session_limit_holds_under_contention() {
         return;
     };
     let a = app(&pool, "cap", 5).await;
+    let node = fake_node(&pool).await;
+    let on_node = |user_id| SessionRow {
+        media_node_id: node,
+        ..session_row(a, user_id, Utc::now())
+    };
     let mut users = Vec::new();
     for _ in 0..20 {
         users.push(user(&pool, a).await);
@@ -772,7 +777,7 @@ async fn concurrent_session_limit_holds_under_contention() {
     let mut tasks = Vec::new();
     for u in users.iter().copied() {
         let pool = pool.clone();
-        let row = session_row(a, u, Utc::now());
+        let row = on_node(u);
         tasks.push(tokio::spawn(async move {
             queries::create_session_within_limit(&pool, &row, 5)
                 .await
@@ -805,13 +810,13 @@ async fn concurrent_session_limit_holds_under_contention() {
     .unwrap();
     let newcomer = user(&pool, a).await;
     assert!(
-        queries::create_session_within_limit(&pool, &session_row(a, newcomer, Utc::now()), 5)
+        queries::create_session_within_limit(&pool, &on_node(newcomer), 5)
             .await
             .unwrap()
             .is_none()
     );
     assert!(
-        queries::create_session_within_limit(&pool, &session_row(a, holder, Utc::now()), 5)
+        queries::create_session_within_limit(&pool, &on_node(holder), 5)
             .await
             .unwrap()
             .is_some()
@@ -824,18 +829,17 @@ async fn concurrent_session_limit_holds_under_contention() {
         .await
         .unwrap();
     assert!(
-        queries::create_session_within_limit(&pool, &session_row(a, newcomer, Utc::now()), 5)
+        queries::create_session_within_limit(&pool, &on_node(newcomer), 5)
             .await
             .unwrap()
             .is_some()
     );
-    assert!(queries::create_session_within_limit(
-        &pool,
-        &session_row(a, user(&pool, a).await, Utc::now()),
-        5
-    )
-    .await
-    .unwrap()
-    .is_none());
+    assert!(
+        queries::create_session_within_limit(&pool, &on_node(user(&pool, a).await), 5)
+            .await
+            .unwrap()
+            .is_none()
+    );
     cleanup(&pool, &[a]).await;
+    queries::delete_media_node(&pool, node).await.unwrap();
 }
