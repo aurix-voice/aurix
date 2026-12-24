@@ -65,9 +65,9 @@ async fn user(pool: &DbPool, app_id: Uuid) -> Uuid {
     queries::upsert_user(pool, &row).await.expect("user").id
 }
 
-async fn channel(pool: &DbPool, app_id: Uuid) -> Uuid {
+fn channel_row(app_id: Uuid) -> ChannelRow {
     let now = Utc::now();
-    let row = ChannelRow {
+    ChannelRow {
         id: Uuid::new_v4(),
         app_id,
         name: format!("c-{}", Uuid::new_v4()),
@@ -80,8 +80,11 @@ async fn channel(pool: &DbPool, app_id: Uuid) -> Uuid {
         created_at: now,
         updated_at: now,
         deleted_at: None,
-    };
-    queries::create_channel(pool, &row)
+    }
+}
+
+async fn channel(pool: &DbPool, app_id: Uuid) -> Uuid {
+    queries::create_channel(pool, &channel_row(app_id))
         .await
         .expect("channel")
         .id
@@ -709,6 +712,48 @@ async fn watermarks_round_trip() {
         .execute(&pool)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (AURIX_E2E_DATABASE_URL)"]
+async fn concurrent_first_joins_create_one_ad_hoc_channel() {
+    let Some(pool) = pool().await else {
+        eprintln!("AURIX_E2E_DATABASE_URL not set; skipping");
+        return;
+    };
+    let app_id = app(&pool, "first-joins", 0).await;
+    sqlx::query("UPDATE apps SET max_channels = 8 WHERE id = $1")
+        .bind(app_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut row = channel_row(app_id);
+    row.is_persistent = false;
+    let mut other = row.clone();
+    other.max_participants = 5;
+
+    for _ in 0..8 {
+        row.id = Uuid::new_v4();
+        other.id = row.id;
+        let (first, second) = tokio::join!(
+            queries::ensure_ad_hoc_channel(&pool, &row),
+            queries::ensure_ad_hoc_channel(&pool, &other),
+        );
+        let (a, created_a) = first.unwrap().expect("first join admitted");
+        let (b, created_b) = second.unwrap().expect("second join admitted");
+        assert_ne!(created_a, created_b);
+        assert_eq!(a.id, row.id);
+        assert_eq!(b.id, row.id);
+        assert!(a.ad_hoc && b.ad_hoc);
+        assert_eq!(a.max_participants, b.max_participants);
+    }
+    let extra = channel_row(app_id);
+    assert!(queries::ensure_ad_hoc_channel(&pool, &extra)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(queries::count_channels(&pool, app_id).await.unwrap(), 8);
+    cleanup(&pool, &[app_id]).await;
 }
 
 /// Twenty concurrent admissions against a cap of 5 admit exactly 5 sessions.

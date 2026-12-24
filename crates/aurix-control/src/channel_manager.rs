@@ -115,20 +115,17 @@ impl ChannelManager {
             .map_err(|e| AurixError::Database(format!("Failed to load app: {e}")))?
             .ok_or_else(|| AurixError::AuthorizationDenied("Application is inactive".into()))?;
         let config = Self::validate_ad_hoc(template, app.max_participants_per_channel as u32)?;
-        let count = self.count_channels(app_id).await?;
-        if count >= app.max_channels as i64 {
-            return Err(AurixError::Conflict(
-                "Channel quota reached for this application".into(),
-            ));
-        }
         let name = Self::validate_name(&template.name)?;
         let row = Self::row_for(app_id, channel_id.0, name, &config)?;
         let (row, created) = aurix_db::queries::ensure_ad_hoc_channel(&self.pool, &row)
             .await
-            .map_err(|e| AurixError::Database(format!("Failed to create ad-hoc channel: {e}")))?;
+            .map_err(|e| AurixError::Database(format!("Failed to create ad-hoc channel: {e}")))?
+            .ok_or_else(|| {
+                AurixError::Conflict("Channel quota reached for this application".into())
+            })?;
         Ok(AdHocResolution {
             config: Self::config_from_row(&row),
-            ad_hoc: true,
+            ad_hoc: row.ad_hoc,
             created,
         })
     }

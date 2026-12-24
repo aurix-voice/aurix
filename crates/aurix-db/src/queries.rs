@@ -655,11 +655,20 @@ pub async fn create_channel(pool: &DbPool, ch: &ChannelRow) -> Result<ChannelRow
 /// Creates an ad-hoc channel or revives a soft-deleted one with the same derived id. Returns
 /// `(row, created)`; `created` is false when a live row already existed (concurrent joiners).
 /// A live non-ad-hoc row with that id is left untouched and reported as not created.
+/// Returns `None` if creation or revival would exceed the app's channel quota.
 pub async fn ensure_ad_hoc_channel(
     pool: &DbPool,
     ch: &ChannelRow,
-) -> Result<(ChannelRow, bool), sqlx::Error> {
+) -> Result<Option<(ChannelRow, bool)>, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    // FOR UPDATE cannot lock a missing channel. Serialize first joins on the app row
+    // so the next transaction sees the winner before checking the remaining quota.
+    let max_channels = sqlx::query_scalar::<_, i32>(
+        "SELECT max_channels FROM apps WHERE id = $1 FOR NO KEY UPDATE",
+    )
+    .bind(ch.app_id)
+    .fetch_one(&mut *tx)
+    .await?;
     let existing = sqlx::query_as::<_, ChannelRow>(
         "SELECT * FROM channels WHERE id = $1 AND app_id = $2 FOR UPDATE",
     )
@@ -669,6 +678,10 @@ pub async fn ensure_ad_hoc_channel(
     .await?;
     let (row, created) = match existing {
         Some(row) if row.deleted_at.is_none() => (row, false),
+        _ if count_channels(&mut *tx, ch.app_id).await? >= i64::from(max_channels) => {
+            tx.rollback().await?;
+            return Ok(None);
+        }
         Some(_) => {
             let row = sqlx::query_as::<_, ChannelRow>(
                 r#"UPDATE channels
@@ -707,7 +720,7 @@ pub async fn ensure_ad_hoc_channel(
         }
     };
     tx.commit().await?;
-    Ok((row, created))
+    Ok(Some((row, created)))
 }
 
 /// Soft-deletes an ad-hoc channel that has no active participants. Returns true when the row
@@ -867,11 +880,14 @@ pub async fn update_channel_config(
     Ok(r.rows_affected())
 }
 
-pub async fn count_channels(pool: &DbPool, app_id: Uuid) -> Result<i64, sqlx::Error> {
+pub async fn count_channels(
+    db: impl sqlx::PgExecutor<'_>,
+    app_id: Uuid,
+) -> Result<i64, sqlx::Error> {
     let row: (i64,) =
         sqlx::query_as("SELECT COUNT(*) FROM channels WHERE app_id = $1 AND deleted_at IS NULL")
             .bind(app_id)
-            .fetch_one(pool)
+            .fetch_one(db)
             .await?;
     Ok(row.0)
 }
