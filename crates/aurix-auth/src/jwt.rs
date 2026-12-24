@@ -196,9 +196,11 @@ impl JwtService {
         let (encoding_key, decoding_key) = match algorithm {
             Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512 => {
                 let secret = config.jwt_secret.as_bytes();
+                let invalid_secret =
+                    |e| AurixError::InvalidConfiguration(format!("Invalid JWT secret: {e}"));
                 (
-                    Some(EncodingKey::from_secret(secret)),
-                    DecodingKey::from_secret(secret),
+                    Some(EncodingKey::from_secret(secret).map_err(invalid_secret)?),
+                    DecodingKey::from_secret(secret).map_err(invalid_secret)?,
                 )
             }
             Algorithm::RS256 | Algorithm::RS384 | Algorithm::RS512 => {

@@ -11,6 +11,15 @@ released together.
 
 ## [Unreleased]
 
+## [1.13.4] - 2026-12-24
+
+### Fixed
+- Two players joining the same new ad hoc voice channel at once now enter one channel.
+  The second join also succeeds when creating the channel uses the last available slot.
+- Refresh JWT and transitive dependencies to address RustSec advisories.
+- Register a test media node for the concurrent session limit test so a running server
+  cannot reap the test sessions as orphans.
+
 ## [1.13.3] - 2026-11-17
 
 ### Added

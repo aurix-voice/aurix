@@ -483,16 +483,18 @@ async fn native_clients_talk_chat_resume_and_leave() {
         "{bob_stats:?}"
     );
     assert_eq!(bob_stats.loss_percent, 0.0, "{bob_stats:?}");
-    let Event::NetworkQuality(server_view) = wait_for(
-        &alice,
-        "server quality",
-        Duration::from_secs(12),
-        // The first report arrives after a handful of packets, when the bitrate estimate is still
-        // warming up and can cost a bar; judge the steady state.
-        |e| matches!(e, Event::NetworkQuality(q) if q.uplink_packets_received >= 25),
-    )
-    .await
-    else {
+    // Packet counts are cumulative, but bitrate only covers the latest sample. Keep
+    // sending audio so an interval that straddles silence cannot stand in for speech.
+    let min_packets = alice_stats.transmit.frames_sent + 25;
+    let quality = wait_for(&alice, "server quality", Duration::from_secs(12), |e| {
+        matches!(e, Event::NetworkQuality(q)
+            if q.uplink_packets_received >= min_packets && q.uplink_bitrate_kbps >= 16)
+    });
+    let report = tokio::select! {
+        event = quality => event,
+        _ = stream_tone(&alice, &bob, 12.0) => panic!("no active audio quality report"),
+    };
+    let Event::NetworkQuality(server_view) = report else {
         unreachable!()
     };
     assert_eq!(server_view.bars, 5, "{server_view:?}");

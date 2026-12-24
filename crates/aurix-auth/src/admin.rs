@@ -320,7 +320,9 @@ impl AdminAuthService {
     }
 
     fn decode_token(&self, token: &str) -> Result<AdminClaims> {
-        let key = DecodingKey::from_secret(self.jwt_secret.as_bytes());
+        let key = DecodingKey::from_secret(self.jwt_secret.as_bytes()).map_err(|e| {
+            AurixError::InvalidConfiguration(format!("Invalid admin JWT secret: {e}"))
+        })?;
         let mut validation = Validation::new(Algorithm::HS256);
         validation.set_required_spec_claims(&["exp", "sub"]);
         validation.validate_exp = true;
@@ -355,7 +357,9 @@ impl AdminAuthService {
         encode(
             &Header::new(Algorithm::HS256),
             &claims,
-            &EncodingKey::from_secret(self.jwt_secret.as_bytes()),
+            &EncodingKey::from_secret(self.jwt_secret.as_bytes()).map_err(|e| {
+                AurixError::InvalidConfiguration(format!("Invalid admin JWT secret: {e}"))
+            })?,
         )
         .map_err(|e| AurixError::Internal(format!("Admin token generation failed: {e}")))
     }
@@ -659,7 +663,7 @@ mod tests {
         let legacy = encode(
             &Header::new(Algorithm::HS256),
             &legacy,
-            &EncodingKey::from_secret(svc.jwt_secret.as_bytes()),
+            &EncodingKey::from_secret(svc.jwt_secret.as_bytes()).unwrap(),
         )
         .unwrap();
         let claims = svc.decode_token(&legacy).unwrap();
@@ -686,7 +690,7 @@ mod tests {
         let forged = encode(
             &Header::new(Algorithm::HS256),
             &user_claims,
-            &EncodingKey::from_secret(svc.jwt_secret.as_bytes()),
+            &EncodingKey::from_secret(svc.jwt_secret.as_bytes()).unwrap(),
         )
         .unwrap();
         assert!(matches!(
